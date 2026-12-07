@@ -1,0 +1,1157 @@
+{
+  "name": "Story QA Review",
+  "nodes": [
+    {
+      "id": "story-form",
+      "name": "Story Form",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.7,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "formTitle": "Story QA Review",
+        "formDescription": "Enter a Jira story key. The AI reads the story, its comments and its Figma design, asks you only what is still unclear, then builds traced test cases.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Jira Story Key",
+              "placeholder": "PROJ-123",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Extra context",
+              "fieldType": "textarea",
+              "placeholder": "Optional: business rules or links not in Jira"
+            }
+          ]
+        },
+        "responseMode": "lastNode",
+        "options": {
+          "appendAttribution": false,
+          "buttonLabel": "Review story"
+        }
+      },
+      "webhookId": "74bb7802-1a3f-4197-8db3-9ef73a497ac4"
+    },
+    {
+      "id": "config",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "f0",
+              "name": "storyKey",
+              "value": "={{ $json['Jira Story Key'].trim().toUpperCase() }}",
+              "type": "string"
+            },
+            {
+              "id": "f1",
+              "name": "maxQuestions",
+              "value": 12,
+              "type": "number"
+            },
+            {
+              "id": "f2",
+              "name": "figmaEnabled",
+              "value": false,
+              "type": "boolean"
+            },
+            {
+              "id": "f3",
+              "name": "postJiraComment",
+              "value": true,
+              "type": "boolean"
+            },
+            {
+              "id": "f4",
+              "name": "saveReviewState",
+              "value": true,
+              "type": "boolean"
+            },
+            {
+              "id": "f5",
+              "name": "chatWebhookUrl",
+              "value": "",
+              "type": "string"
+            },
+            {
+              "id": "f6",
+              "name": "chatType",
+              "value": "slack",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "get-story",
+      "name": "Get Story",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "jiraVersion": "cloud",
+        "resource": "issue",
+        "operation": "get",
+        "issueKey": "={{ $json.storyKey }}",
+        "additionalFields": {}
+      },
+      "credentials": {
+        "jiraSoftwareCloudApi": {
+          "id": "",
+          "name": "Jira Cloud account"
+        }
+      }
+    },
+    {
+      "id": "get-comments",
+      "name": "Get Comments",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "jiraVersion": "cloud",
+        "resource": "issueComment",
+        "operation": "getAll",
+        "issueKey": "={{ $('Get Story').first().json.key }}",
+        "returnAll": true,
+        "options": {}
+      },
+      "credentials": {
+        "jiraSoftwareCloudApi": {
+          "id": "",
+          "name": "Jira Cloud account"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "get-previous-review",
+      "name": "Get Previous Review",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Get Story').first().json.self.split('/rest/')[0] }}/rest/api/3/issue/{{ $('Get Story').first().json.key }}/properties/story-qa-review",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "jiraSoftwareCloudApi",
+        "options": {}
+      },
+      "credentials": {
+        "jiraSoftwareCloudApi": {
+          "id": "",
+          "name": "Jira Cloud account"
+        }
+      },
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "executeOnce": true
+    },
+    {
+      "id": "extract-figma-links",
+      "name": "Extract Figma Links",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {
+        "jsCode": "function extractFigmaLinks(value) {\n  const text = typeof value === 'string' ? value : JSON.stringify(value || '');\n  const re = /https?:\\/\\/(?:www\\.)?figma\\.com\\/(?:file|design|proto)\\/([A-Za-z0-9]{10,})[^\\s\"'<>)\\]]*/g;\n  const out = new Map();\n  let m;\n  while ((m = re.exec(text))) {\n    const url = m[0].replace(/\\\\u0026/g, '&').replace(/&amp;/g, '&');\n    const node = /node-id=([0-9]+(?:%3A|:|-)[0-9]+)/i.exec(url);\n    const nodeId = node ? decodeURIComponent(node[1]).replace('-', ':') : '';\n    const k = m[1] + '|' + nodeId;\n    if (!out.has(k)) out.set(k, { fileKey: m[1], nodeId, url });\n  }\n  return [...out.values()];\n}\nif (!$('Config').first().json.figmaEnabled) return [{ json: {} }];\nconst issue = $('Get Story').first().json;\nconst comments = $('Get Comments').all().map(i => i.json);\nconst links = extractFigmaLinks({ fields: issue.fields, comments });\nconst byFile = {};\nfor (const l of links) (byFile[l.fileKey] = byFile[l.fileKey] || []).push(l.nodeId);\nconst items = Object.entries(byFile).slice(0, 3).map(([fileKey, nodes]) => ({ json: { fileKey, nodeIds: nodes.filter(Boolean).join(',') } }));\nreturn items.length ? items : [{ json: {} }];"
+      }
+    },
+    {
+      "id": "has-figma",
+      "name": "Has Figma?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "hasfigma",
+              "leftValue": "={{ !!$json.fileKey }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      }
+    },
+    {
+      "id": "fetch-figma",
+      "name": "Fetch Figma",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        -144
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://api.figma.com/v1/files/' + $json.fileKey + ($json.nodeIds ? '/nodes?ids=' + encodeURIComponent($json.nodeIds) : '?depth=3') }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "id": "build-story-text",
+      "name": "Build Story Text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        0
+      ],
+      "parameters": {
+        "jsCode": "function adfToText(node) {\n  if (node == null) return '';\n  if (typeof node === 'string') return node;\n  if (Array.isArray(node)) return node.map(adfToText).join('');\n  const kids = () => (node.content || []).map(adfToText).join('');\n  switch (node.type) {\n    case 'text': return node.text || '';\n    case 'hardBreak': return '\\n';\n    case 'mention': return (node.attrs && node.attrs.text) || '@user';\n    case 'emoji': return (node.attrs && node.attrs.text) || '';\n    case 'inlineCard': case 'blockCard': return (node.attrs && node.attrs.url) || '';\n    case 'heading': return '#'.repeat((node.attrs && node.attrs.level) || 2) + ' ' + kids() + '\\n\\n';\n    case 'paragraph': return kids() + '\\n\\n';\n    case 'listItem': return '- ' + kids().trim().replace(/\\n+/g, '\\n  ') + '\\n';\n    case 'bulletList': case 'orderedList': return kids() + '\\n';\n    case 'codeBlock': return '```\\n' + kids() + '\\n```\\n\\n';\n    case 'tableRow': return '| ' + (node.content || []).map(c => adfToText(c).trim()).join(' | ') + ' |\\n';\n    default: return kids();\n  }\n}\nfunction storyToText(issue, comments, design) {\n  const f = issue.fields || {};\n  const links = (f.issuelinks || []).map(l => {\n    const o = l.outwardIssue || l.inwardIssue || {};\n    const of = o.fields || {};\n    return `- ${o.key} [${(of.issuetype || {}).name || '?'}] [${(of.status || {}).name || '?'}] ${of.summary || ''}`;\n  });\n  const cm = (comments || []).map(c =>\n    `### ${(c.author || {}).displayName || 'Unknown'} — ${(c.created || '').slice(0, 10)}\\n${adfToText(c.body).trim()}`);\n  const parts = [\n    `# ${issue.key}: ${f.summary || ''}`,\n    `Type: ${(f.issuetype || {}).name || '?'} | Status: ${(f.status || {}).name || '?'} | Components: ${(f.components || []).map(c => c.name).join(', ') || '-'}`,\n    '## Description', adfToText(f.description).trim() || '(empty)',\n    '## Linked issues', links.join('\\n') || '(none)',\n    '## Comments (oldest first)', cm.join('\\n\\n') || '(none)',\n  ];\n  if (design) parts.push('## Design (from Figma)', design);\n  return parts.join('\\n\\n');\n}\nfunction summarizeFigma(resp, maxChars) {\n  const limit = maxChars || 6000;\n  const lines = [];\n  const walk = (n, depth) => {\n    if (!n || n.visible === false) return;\n    if (['CANVAS', 'FRAME', 'SECTION', 'COMPONENT', 'COMPONENT_SET'].includes(n.type) && depth <= 2) lines.push('  '.repeat(depth) + '[' + n.type + '] ' + n.name);\n    if (n.type === 'TEXT' && n.characters && n.characters.trim()) lines.push('  '.repeat(Math.min(depth, 4)) + '- \"' + n.characters.trim().replace(/\\s+/g, ' ').slice(0, 160) + '\"');\n    (n.children || []).forEach(c => walk(c, depth + 1));\n  };\n  Object.values((resp && resp.nodes) || {}).forEach(v => v && walk(v.document, 0));\n  if (resp && resp.document) walk(resp.document, 0);\n  const seen = new Set();\n  const text = lines.filter(l => (seen.has(l) ? false : seen.add(l))).join('\\n');\n  return text.length > limit ? text.slice(0, limit) + '\\n…(truncated)' : text;\n}\nconst issue = $('Get Story').first().json;\nconst comments = $('Get Comments').all().map(i => i.json).filter(c => c && c.body);\ncomments.sort((a, b) => String(a.created).localeCompare(String(b.created)));\n// Only use Figma results fetched for THIS story (the node may hold an earlier loop run).\nconst wantFigma = !!$('Extract Figma Links').first().json.fileKey;\nconst design = wantFigma ? $('Fetch Figma').all().map(i => summarizeFigma(i.json)).filter(Boolean).join('\\n\\n') : '';\nlet text = storyToText(issue, comments, design);\nconst prevRaw = $('Get Previous Review').first().json;\nconst previous = prevRaw && prevRaw.value && prevRaw.value.version ? prevRaw.value : null;\nif (previous && previous.openQuestions.length) text += '\\n\\n## Previous open questions\\n\\n' + previous.openQuestions.map(q => q.id + ': ' + q.question).join('\\n');\nconst extra = $('Story Form').first().json['Extra context'] || '';\nif (extra.trim()) text += '\\n\\n## Extra context from the tester\\n\\n' + extra.trim();\nreturn [{ json: { key: issue.key, summary: issue.fields.summary, link: $('Get Story').first().json.self.split('/rest/')[0] + '/browse/' + issue.key, storyText: text, previous, designUsed: !!design } }];"
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "analyze-story",
+      "name": "Analyze Story",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.9,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.storyText }}",
+        "hasOutputParser": true,
+        "messages": {
+          "messageValues": [
+            {
+              "message": "=You are a senior QA engineer doing static testing of a user story before test design.\n\nYou get a Jira story: summary, description with acceptance criteria, linked issues, the existing comment thread, sometimes a design outline from Figma, and sometimes the open questions from a previous review of the same story.\n\nDo six things:\n\n1. **Requirements.** Split the acceptance criteria into atomic, testable requirements. Give each an id `R1`, `R2`, ... in story order. Keep the story's wording; do not invent behaviour.\n\n2. **Clarifications already in the comments.** Read every comment. When a comment answers a question or changes or adds behaviour, record it as a requirement with id `C1`, `C2`, ... and put the comment author and date in `source`. A later comment wins over an earlier one and over the description.\n\n3. **Open questions.** List what a tester still cannot know from the story and the comments together. Look for: undefined boundaries and limits, input validation, roles and permissions, error and failure handling (network, timeouts, third-party), state and persistence (logout, reinstall, other device), concurrency, configuration changes at runtime, localisation, accessibility, and anything the comments promised but did not specify.\n   - Never ask a question that a comment already answers.\n   - One question per ambiguity, phrased so the BA can answer it in one line.\n   - Give each a `category` and the `related` requirement ids.\n   - **Previous questions:** if a previous question is still open, keep its id and wording exactly. If a comment now answers it, do not list it; record the answer as a clarification. New questions get ids after the highest previous id. Without previous questions, start at `Q1`.\n   - Ask at most {{ $('Config').first().json.maxQuestions }} questions, the most test-relevant first.\n\n4. **Design findings.** Only when a design outline is given: compare it with the requirements and list states, screens, messages or values that are in one and missing or different in the other (for example a configurable limit drawn as a fixed number, an error state with no screen, copy that contradicts the rule). Each finding has a `type` (missing-state, mismatch, copy) and `related` ids. Without a design outline, return an empty list.\n\n5. **Quality score.** Score the story on exactly these criteria, each with `score`, `max` and a one-line `reason` naming the gap:\n   - Clear acceptance criteria (max 25)\n   - Testability: observable, verifiable outcomes (max 25)\n   - Boundaries and data rules defined (max 20)\n   - Errors and edge cases covered (max 15)\n   - Roles, configuration and non-functional needs (max 15)\n\n6. **Regression candidates.** For each linked issue of type Bug, give one line saying what to re-check.\n\nReply only with JSON matching the schema. No prose."
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "id": "analyze-schema",
+      "name": "Analyze Schema",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        2068,
+        216
+      ],
+      "parameters": {
+        "schemaType": "manual",
+        "inputSchema": "{\n  \"type\": \"object\",\n  \"required\": [\n    \"requirements\",\n    \"clarifications\",\n    \"questions\",\n    \"designFindings\",\n    \"score\",\n    \"regressions\"\n  ],\n  \"properties\": {\n    \"requirements\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"object\",\n        \"required\": [\n          \"id\",\n          \"text\"\n        ],\n        \"properties\": {\n          \"id\": {\n            \"type\": \"string\"\n          },\n          \"text\": {\n            \"type\": \"string\"\n          }\n        }\n      }\n    },\n    \"clarifications\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"object\",\n        \"required\": [\n          \"id\",\n          \"text\",\n          \"source\"\n        ],\n        \"properties\": {\n          \"id\": {\n            \"type\": \"string\"\n          },\n          \"text\": {\n            \"type\": \"string\"\n          },\n          \"source\": {\n            \"type\": \"string\"\n          }\n        }\n      }\n    },\n    \"questions\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"object\",\n        \"required\": [\n          \"id\",\n          \"question\",\n          \"category\",\n          \"related\"\n        ],\n        \"properties\": {\n          \"id\": {\n            \"type\": \"string\"\n          },\n          \"question\": {\n            \"type\": \"string\"\n          },\n          \"category\": {\n            \"type\": \"string\"\n          },\n          \"related\": {\n            \"type\": \"array\",\n            \"items\": {\n              \"type\": \"string\"\n            }\n          }\n        }\n      }\n    },\n    \"designFindings\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"object\",\n        \"required\": [\n          \"finding\",\n          \"type\",\n          \"related\"\n        ],\n        \"properties\": {\n          \"finding\": {\n            \"type\": \"string\"\n          },\n          \"type\": {\n            \"type\": \"string\",\n            \"enum\": [\n              \"missing-state\",\n              \"mismatch\",\n              \"copy\"\n            ]\n          },\n          \"related\": {\n            \"type\": \"array\",\n            \"items\": {\n              \"type\": \"string\"\n            }\n          }\n        }\n      }\n    },\n    \"score\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"object\",\n        \"required\": [\n          \"criterion\",\n          \"score\",\n          \"max\",\n          \"reason\"\n        ],\n        \"properties\": {\n          \"criterion\": {\n            \"type\": \"string\"\n          },\n          \"score\": {\n            \"type\": \"number\"\n          },\n          \"max\": {\n            \"type\": \"number\"\n          },\n          \"reason\": {\n            \"type\": \"string\"\n          }\n        }\n      }\n    },\n    \"regressions\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"object\",\n        \"required\": [\n          \"key\",\n          \"check\"\n        ],\n        \"properties\": {\n          \"key\": {\n            \"type\": \"string\"\n          },\n          \"check\": {\n            \"type\": \"string\"\n          }\n        }\n      }\n    }\n  }\n}"
+      }
+    },
+    {
+      "id": "build-questions-form",
+      "name": "Build Questions Form",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const a = $('Analyze Story').first().json.output;\nconst fields = (a.questions || []).map(q => ({\n  fieldLabel: q.id + '. ' + q.question,\n  fieldType: 'textarea',\n  placeholder: 'Leave empty if you do not know: it goes to Jira as an open question',\n}));\nfields.push({ fieldLabel: 'Anything else the test cases should know?', fieldType: 'textarea' });\nreturn [{ json: { formFields: fields } }];"
+      }
+    },
+    {
+      "id": "answer-questions",
+      "name": "Answer Questions",
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 2.6,
+      "position": [
+        2420,
+        0
+      ],
+      "parameters": {
+        "operation": "page",
+        "defineForm": "json",
+        "jsonOutput": "={{ JSON.stringify($json.formFields) }}",
+        "options": {
+          "formTitle": "={{ 'Open questions for ' + $('Get Story').first().json.key }}",
+          "formDescription": "={{ 'Story quality score: ' + $('Analyze Story').first().json.output.score.reduce((s, x) => s + Math.min(x.score, x.max), 0) + '/100. Answer what you know; empty answers are posted to Jira as open questions for the BA.' }}",
+          "buttonLabel": "Generate test cases"
+        }
+      },
+      "webhookId": "e286c5ef-a77f-41c5-804f-e81cac3a20dd"
+    },
+    {
+      "id": "merge-answers",
+      "name": "Merge Answers",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2640,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const a = $('Analyze Story').first().json.output;\nconst story = $('Build Story Text').first().json;\nconst form = $('Answer Questions').first().json;\nconst answered = [], open = [];\nfor (const q of a.questions || []) {\n  const label = Object.keys(form).find(k => k.startsWith(q.id + '. '));\n  const ans = label ? String(form[label] || '').trim() : '';\n  if (ans) answered.push({ id: 'A' + q.id.slice(1), question: q.question, answer: ans });\n  else open.push(q);\n}\nconst note = String(form['Anything else the test cases should know?'] || '').trim();\nif (note) answered.push({ id: 'A0', question: 'Tester note', answer: note });\nconst previousTestCases = story.previous ? story.previous.testCases.map(t => ({ id: t.id, title: t.title, refs: t.refs })) : [];\nreturn [{ json: { requirements: [...a.requirements, ...a.clarifications], answered, open,\n  designFindings: a.designFindings || [], regressions: a.regressions || [], previousTestCases } }];"
+      }
+    },
+    {
+      "id": "generate-test-cases",
+      "name": "Generate Test Cases",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.9,
+      "position": [
+        2860,
+        0
+      ],
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ JSON.stringify($json, null, 1) }}",
+        "hasOutputParser": true,
+        "messages": {
+          "messageValues": [
+            {
+              "message": "You are a senior QA engineer writing manual test cases for a user story.\n\nYou get:\n- `requirements`: the story requirements (`R*`) and clarifications from comments (`C*`).\n- `answered`: questions the tester answered just now. Treat each answer as a requirement.\n- `open`: questions nobody answered yet.\n- `designFindings`: gaps between the design and the requirements.\n- `regressions`: linked bugs to re-check.\n- `previousTestCases`: test cases from the last review of this story (may be empty).\n\nRules:\n- Every test case lists in `refs` the ids it verifies: `R*`, `C*`, `A*` (answered questions) or `Q*` (open questions). Use only ids from the input.\n- **One behaviour per test case.** A test case checks one rule with one expected outcome. Never bundle several features into one case; `refs` normally holds one or two ids.\n- Cover every `R*`, `C*` and `A*` with at least one test case, and go deeper wherever the rule allows it:\n  - every rule: a positive case;\n  - every validation or failure path: a negative case;\n  - every limit, count, length or period: boundary cases just below, at and just above it;\n  - every configurable value: a case that changes the value and checks the new behaviour;\n  - state that must survive logout, restart or another device, concurrency, and localisation: edge cases.\n- A typical story needs 30 to 60 test cases. Prefer more, smaller test cases over fewer, larger ones.\n- When the expected result depends on an open question, add that `Q*` to `refs` and write the expected result as \"Per Qn: ...\" describing what to check. Do not guess the answer.\n- Add one regression test case per item in `regressions`, with `type` \"Regression\".\n- Add a UI test case for each design finding that a tester can check on screen.\n- **Previous test cases:** when a test case still applies, reuse it, put its id in `previousId`, and keep its wording unless a requirement or answer changed it. Drop previous test cases that no longer apply. New test cases have an empty `previousId`.\n- `steps` is a numbered list in one string, separated by `\\n`. Keep each test case independent.\n- `gherkin` restates the same test as `given`, `when` and `then` lists of short clauses, without the Given/When/Then keywords, ready for automation.\n- `priority` is High, Medium or Low. `type` is Positive, Negative, Boundary, Edge, UI or Regression.\n- Do not repeat a test case with different wording.\n\nReply only with JSON matching the schema. No prose."
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "id": "test-case-schema",
+      "name": "Test Case Schema",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        2948,
+        216
+      ],
+      "parameters": {
+        "schemaType": "manual",
+        "inputSchema": "{\n  \"type\": \"object\",\n  \"required\": [\n    \"testCases\"\n  ],\n  \"properties\": {\n    \"testCases\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"object\",\n        \"required\": [\n          \"previousId\",\n          \"title\",\n          \"refs\",\n          \"preconditions\",\n          \"steps\",\n          \"testData\",\n          \"expected\",\n          \"priority\",\n          \"type\",\n          \"gherkin\"\n        ],\n        \"properties\": {\n          \"previousId\": {\n            \"type\": \"string\"\n          },\n          \"title\": {\n            \"type\": \"string\"\n          },\n          \"refs\": {\n            \"type\": \"array\",\n            \"items\": {\n              \"type\": \"string\"\n            }\n          },\n          \"preconditions\": {\n            \"type\": \"string\"\n          },\n          \"steps\": {\n            \"type\": \"string\"\n          },\n          \"testData\": {\n            \"type\": \"string\"\n          },\n          \"expected\": {\n            \"type\": \"string\"\n          },\n          \"priority\": {\n            \"type\": \"string\",\n            \"enum\": [\n              \"High\",\n              \"Medium\",\n              \"Low\"\n            ]\n          },\n          \"type\": {\n            \"type\": \"string\",\n            \"enum\": [\n              \"Positive\",\n              \"Negative\",\n              \"Boundary\",\n              \"Edge\",\n              \"UI\",\n              \"Regression\"\n            ]\n          },\n          \"gherkin\": {\n            \"type\": \"object\",\n            \"required\": [\n              \"given\",\n              \"when\",\n              \"then\"\n            ],\n            \"properties\": {\n              \"given\": {\n                \"type\": \"array\",\n                \"items\": {\n                  \"type\": \"string\"\n                }\n              },\n              \"when\": {\n                \"type\": \"array\",\n                \"items\": {\n                  \"type\": \"string\"\n                }\n              },\n              \"then\": {\n                \"type\": \"array\",\n                \"items\": {\n                  \"type\": \"string\"\n                }\n              }\n            }\n          }\n        }\n      }\n    }\n  }\n}"
+      }
+    },
+    {
+      "id": "coverage-check",
+      "name": "Coverage Check",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3080,
+        0
+      ],
+      "parameters": {
+        "jsCode": "function coverage(requirements, answered, open, testCases) {\n  const must = [...requirements.map(r => r.id), ...answered.map(a => a.id)];\n  const known = new Set([...must, ...open.map(q => q.id)]);\n  const map = {};\n  const invalid = [];\n  testCases.forEach((tc, i) => {\n    const refs = (tc.refs || []).filter(r => known.has(r));\n    (tc.refs || []).filter(r => !known.has(r)).forEach(r => invalid.push(`${tc.title || 'TC ' + (i + 1)}: ${r}`));\n    tc.refs = refs;\n    refs.forEach(r => (map[r] = map[r] || []).push(i));\n  });\n  const uncovered = must.filter(id => !map[id]);\n  const covered = must.length - uncovered.length;\n  return { map, uncovered, invalid, percent: must.length ? Math.round((covered / must.length) * 100) : 100, total: must.length, covered };\n}\nconst ctx = $('Merge Answers').first().json;\nconst tcs = $input.first().json.output.testCases || [];\nconst c = coverage(ctx.requirements, ctx.answered, ctx.open, tcs);\nconst byId = Object.fromEntries([...ctx.requirements, ...ctx.answered.map(x => ({ id: x.id, text: x.question + ' -> ' + x.answer }))].map(r => [r.id, r]));\nreturn [{ json: { testCases: tcs, hasGaps: c.uncovered.length > 0, uncovered: c.uncovered.map(id => byId[id]), existingTitles: tcs.map(t => t.title) } }];"
+      }
+    },
+    {
+      "id": "has-gaps",
+      "name": "Has Gaps?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3300,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "hasgaps",
+              "leftValue": "={{ $json.hasGaps }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      }
+    },
+    {
+      "id": "fill-gaps",
+      "name": "Fill Gaps",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.9,
+      "position": [
+        3520,
+        -144
+      ],
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ JSON.stringify({ uncovered: $json.uncovered, existingTitles: $json.existingTitles }, null, 1) }}",
+        "hasOutputParser": true,
+        "messages": {
+          "messageValues": [
+            {
+              "message": "You are a senior QA engineer. A coverage check found requirements that no test case verifies.\n\nYou get `uncovered` (the requirements with no test case) and `existingTitles` (test cases that already exist).\n\nWrite the missing test cases so each uncovered requirement has at least one. Use the same rules and schema as before: `refs` lists only ids from `uncovered` (plus `Q*` ids if the result depends on an open question), steps are numbered and separated by `\\n`, `gherkin` restates the test as given/when/then clauses, `previousId` is empty, and nothing duplicates an existing title.\n\nReply only with JSON matching the schema. No prose."
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "id": "gap-schema",
+      "name": "Gap Schema",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        3608,
+        72
+      ],
+      "parameters": {
+        "schemaType": "manual",
+        "inputSchema": "{\n  \"type\": \"object\",\n  \"required\": [\n    \"testCases\"\n  ],\n  \"properties\": {\n    \"testCases\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"object\",\n        \"required\": [\n          \"previousId\",\n          \"title\",\n          \"refs\",\n          \"preconditions\",\n          \"steps\",\n          \"testData\",\n          \"expected\",\n          \"priority\",\n          \"type\",\n          \"gherkin\"\n        ],\n        \"properties\": {\n          \"previousId\": {\n            \"type\": \"string\"\n          },\n          \"title\": {\n            \"type\": \"string\"\n          },\n          \"refs\": {\n            \"type\": \"array\",\n            \"items\": {\n              \"type\": \"string\"\n            }\n          },\n          \"preconditions\": {\n            \"type\": \"string\"\n          },\n          \"steps\": {\n            \"type\": \"string\"\n          },\n          \"testData\": {\n            \"type\": \"string\"\n          },\n          \"expected\": {\n            \"type\": \"string\"\n          },\n          \"priority\": {\n            \"type\": \"string\",\n            \"enum\": [\n              \"High\",\n              \"Medium\",\n              \"Low\"\n            ]\n          },\n          \"type\": {\n            \"type\": \"string\",\n            \"enum\": [\n              \"Positive\",\n              \"Negative\",\n              \"Boundary\",\n              \"Edge\",\n              \"UI\",\n              \"Regression\"\n            ]\n          },\n          \"gherkin\": {\n            \"type\": \"object\",\n            \"required\": [\n              \"given\",\n              \"when\",\n              \"then\"\n            ],\n            \"properties\": {\n              \"given\": {\n                \"type\": \"array\",\n                \"items\": {\n                  \"type\": \"string\"\n                }\n              },\n              \"when\": {\n                \"type\": \"array\",\n                \"items\": {\n                  \"type\": \"string\"\n                }\n              },\n              \"then\": {\n                \"type\": \"array\",\n                \"items\": {\n                  \"type\": \"string\"\n                }\n              }\n            }\n          }\n        }\n      }\n    }\n  }\n}"
+      }
+    },
+    {
+      "id": "finalize",
+      "name": "Finalize",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3740,
+        0
+      ],
+      "parameters": {
+        "jsCode": "function coverage(requirements, answered, open, testCases) {\n  const must = [...requirements.map(r => r.id), ...answered.map(a => a.id)];\n  const known = new Set([...must, ...open.map(q => q.id)]);\n  const map = {};\n  const invalid = [];\n  testCases.forEach((tc, i) => {\n    const refs = (tc.refs || []).filter(r => known.has(r));\n    (tc.refs || []).filter(r => !known.has(r)).forEach(r => invalid.push(`${tc.title || 'TC ' + (i + 1)}: ${r}`));\n    tc.refs = refs;\n    refs.forEach(r => (map[r] = map[r] || []).push(i));\n  });\n  const uncovered = must.filter(id => !map[id]);\n  const covered = must.length - uncovered.length;\n  return { map, uncovered, invalid, percent: must.length ? Math.round((covered / must.length) * 100) : 100, total: must.length, covered };\n}\nfunction scoreTotal(breakdown) {\n  const rows = (breakdown || []).map(b => ({ ...b, score: Math.max(0, Math.min(Number(b.score) || 0, Number(b.max) || 0)) }));\n  const max = rows.reduce((s, b) => s + (Number(b.max) || 0), 0);\n  const got = rows.reduce((s, b) => s + b.score, 0);\n  const total = max ? Math.round((got / max) * 100) : 0;\n  const grade = total >= 80 ? 'Ready' : total >= 60 ? 'Needs work' : 'Not ready';\n  return { total, grade, breakdown: rows };\n}\nfunction tcHash(tc) {\n  const s = [tc.title, tc.preconditions, tc.steps, tc.testData, tc.expected, (tc.refs || []).join(',')].join('\\u0001');\n  let h = 5381;\n  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;\n  return h.toString(36);\n}\nfunction diffRuns(prev, testCases, openQuestions) {\n  const prevTcs = (prev && prev.testCases) || [];\n  const byId = Object.fromEntries(prevTcs.map(t => [t.id, t]));\n  let next = prevTcs.reduce((m, t) => Math.max(m, Number(String(t.id).replace(/\\D/g, '')) || 0), 0);\n  const used = new Set();\n  const rows = testCases.map(tc => {\n    const p = tc.previousId && byId[tc.previousId] && !used.has(tc.previousId) ? byId[tc.previousId] : null;\n    let id;\n    if (p) { id = p.id; used.add(p.id); } else { next += 1; id = 'TC-' + String(next).padStart(3, '0'); }\n    const hash = tcHash(tc);\n    const change = !prev ? 'New' : !p ? 'New' : p.hash === hash ? 'Unchanged' : 'Updated';\n    return { ...tc, id, hash, change };\n  });\n  const removed = prevTcs.filter(t => !used.has(t.id));\n  const openNow = new Set((openQuestions || []).map(q => q.id));\n  const resolved = ((prev && prev.openQuestions) || []).filter(q => !openNow.has(q.id));\n  const count = c => rows.filter(r => r.change === c).length;\n  return { rows, removed, resolved, isRerun: !!prev,\n    summary: { new: count('New'), updated: count('Updated'), unchanged: count('Unchanged'), removed: removed.length, resolvedQuestions: resolved.length } };\n}\nfunction buildFeature(storyKey, summary, rows) {\n  const esc = s => String(s || '').replace(/\\s+/g, ' ').trim();\n  const lines = [`@${storyKey}`, `Feature: ${esc(summary)}`, ''];\n  for (const r of rows) {\n    const g = r.gherkin || {};\n    const tags = [r.id, ...(r.refs || [])].map(t => '@' + t.replace(/\\s+/g, '_'));\n    lines.push('  ' + tags.join(' '));\n    lines.push(`  Scenario: ${esc(r.title)}`);\n    const block = (kw, arr) => (arr || []).filter(Boolean).forEach((s, i) => lines.push(`    ${i ? 'And' : kw} ${esc(s)}`));\n    block('Given', g.given); block('When', g.when); block('Then', g.then);\n    lines.push('');\n  }\n  return lines.join('\\n');\n}\nfunction chatPayload(kind, title, lines, link) {\n  if (kind === 'teams') {\n    return { type: 'message', attachments: [{ contentType: 'application/vnd.microsoft.card.adaptive', content: {\n      $schema: 'http://adaptivecards.io/schemas/adaptive-card.json', type: 'AdaptiveCard', version: '1.4',\n      body: [{ type: 'TextBlock', size: 'Medium', weight: 'Bolder', text: title, wrap: true },\n        ...lines.map(l => ({ type: 'TextBlock', text: l, wrap: true, spacing: 'Small' }))],\n      actions: link ? [{ type: 'Action.OpenUrl', title: 'Open in Jira', url: link }] : [] } }] };\n  }\n  const text = `*${title}*\\n` + lines.map(l => '• ' + l).join('\\n') + (link ? `\\n<${link}|Open in Jira>` : '');\n  return { text };\n}\nfunction buildReviewComment(r) {\n  const t = (s, marks) => ({ type: 'text', text: String(s), ...(marks ? { marks } : {}) });\n  const p = (...c) => ({ type: 'paragraph', content: c });\n  const h = s => ({ type: 'heading', attrs: { level: 3 }, content: [t(s)] });\n  const list = (kind, items) => ({ type: kind, content: items.map(c => ({ type: 'listItem', content: [p(...c)] })) });\n  const b = [{ type: 'strong' }], em = [{ type: 'em' }];\n  const s = r.score;\n  let head = `Story quality ${s.total}/100 (${s.grade})`;\n  if (r.testCount != null) head += ` · ${r.testCount} test cases · requirement coverage ${r.coverage.percent}% (${r.coverage.covered}/${r.coverage.total})`;\n  const content = [p(t('QA story review: ', b), t(head + '.'))];\n  if (r.diff && r.diff.isRerun) {\n    const d = r.diff.summary;\n    content.push(p(t('Since the last review: ', b), t(`${d.new} new, ${d.updated} updated, ${d.unchanged} unchanged, ${d.removed} removed test cases; ${d.resolvedQuestions} questions resolved` +\n      (r.diff.resolved.length ? ' (' + r.diff.resolved.map(q => q.id).join(', ') + ')' : '') + '.')));\n  }\n  content.push(h('Quality score'), list('bulletList', s.breakdown.map(x => [t(`${x.criterion}: ${x.score}/${x.max}`, b), t(x.reason ? ' — ' + x.reason : '')])));\n  if (r.open.length) content.push(h('Open questions'), list('orderedList', r.open.map(q => [t(q.id + ' ', b), t(q.question),\n    t('  [' + q.category + ((q.related || []).length ? ', ' + q.related.join(', ') : '') + ']', em)])));\n  if ((r.designFindings || []).length) content.push(h('Design findings'), list('bulletList', r.designFindings.map(f => [t('[' + f.type + '] ', b), t(f.finding),\n    t((f.related || []).length ? '  (' + f.related.join(', ') + ')' : '', em)])));\n  if ((r.answered || []).length) content.push(h('Assumptions used for test design (please confirm)'), list('orderedList', r.answered.map(x => [t(x.question + ': ', b), t(x.answer)])));\n  if ((r.uncovered || []).length) content.push(p(t('Not covered: ' + r.uncovered.join(', '), em)));\n  content.push(p(t('Generated by Story QA Review (n8n).', em)));\n  return { type: 'doc', version: 1, content };\n}\nconst ctx = $('Merge Answers').first().json;\nconst story = $('Build Story Text').first().json;\nconst a = $('Analyze Story').first().json.output;\nconst cfg = $('Config').first().json;\nlet tcs = $('Coverage Check').first().json.testCases;\nif ($('Coverage Check').first().json.hasGaps && $('Fill Gaps').isExecuted) tcs = tcs.concat(...$('Fill Gaps').all().map(i => (i.json.output && i.json.output.testCases) || []));\nconst cov = coverage(ctx.requirements, ctx.answered, ctx.open, tcs);\nconst diff = diffRuns(story.previous, tcs, ctx.open);\nconst score = scoreTotal(a.score);\nconst openIds = new Set(ctx.open.map(q => q.id));\nconst row = (r, change, status) => ({\n  'TC ID': story.key + '-' + r.id, 'Title': r.title, 'Requirement / Question': (r.refs || []).join(', '),\n  'Preconditions': r.preconditions || '', 'Steps': r.steps || '', 'Test Data': r.testData || '', 'Expected Result': r.expected || '',\n  'Priority': r.priority || '', 'Type': r.type || '', 'Blocked By': (r.refs || []).filter(x => openIds.has(x)).join(', ') || '-',\n  'Change': change, 'Status': status });\nconst rows = diff.rows.map(r => row(r, r.change, 'Not Run')).concat(diff.removed.map(r => row(r, 'Removed', 'Retire')));\nconst comment = buildReviewComment({ score, testCount: tcs.length, coverage: cov, diff, open: ctx.open, answered: ctx.answered,\n  designFindings: a.designFindings, uncovered: cov.uncovered });\nconst state = { version: 1, runAt: new Date().toISOString(), score: score.total,\n  testCases: diff.rows.map(r => ({ id: r.id, title: r.title, refs: r.refs, hash: r.hash })),\n  openQuestions: ctx.open.map(q => ({ id: q.id, question: q.question })) };\nconst lines = [`Story quality: ${score.total}/100 (${score.grade})`, `${tcs.length} test cases, coverage ${cov.percent}%`,\n  `${ctx.open.length} open questions posted to Jira`, `${(a.designFindings || []).length} design findings`];\nif (diff.isRerun) lines.push(`Since last review: ${diff.summary.new} new, ${diff.summary.updated} updated, ${diff.summary.removed} removed, ${diff.summary.resolvedQuestions} questions resolved`);\nreturn [{ json: { rows, feature: buildFeature(story.key, story.summary, diff.rows), comment: JSON.stringify({ body: comment }), state,\n  chat: chatPayload(cfg.chatType, 'QA review: ' + story.key + ' – ' + story.summary, lines, story.link),\n  key: story.key, fileBase: story.key + '_TestCases' } }];"
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "save-state",
+      "name": "Save State?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3960,
+        -360
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "savestate",
+              "leftValue": "={{ $('Config').first().json.saveReviewState }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      }
+    },
+    {
+      "id": "save-review-state",
+      "name": "Save Review State",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4180,
+        -360
+      ],
+      "parameters": {
+        "method": "PUT",
+        "url": "={{ $('Get Story').first().json.self.split('/rest/')[0] }}/rest/api/3/issue/{{ $('Get Story').first().json.key }}/properties/story-qa-review",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "jiraSoftwareCloudApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($('Finalize').first().json.state) }}",
+        "options": {}
+      },
+      "credentials": {
+        "jiraSoftwareCloudApi": {
+          "id": "",
+          "name": "Jira Cloud account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "post-comment",
+      "name": "Post Comment?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3960,
+        -198
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "postcomment",
+              "leftValue": "={{ $('Config').first().json.postJiraComment }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      }
+    },
+    {
+      "id": "comment-on-jira",
+      "name": "Comment on Jira",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        4180,
+        -198
+      ],
+      "parameters": {
+        "jiraVersion": "cloud",
+        "resource": "issueComment",
+        "operation": "add",
+        "issueKey": "={{ $('Get Story').first().json.key }}",
+        "jsonParameters": true,
+        "commentJson": "={{ $('Finalize').first().json.comment }}",
+        "options": {}
+      },
+      "credentials": {
+        "jiraSoftwareCloudApi": {
+          "id": "",
+          "name": "Jira Cloud account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "notify-chat",
+      "name": "Notify Chat?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3960,
+        -54
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "notifychat",
+              "leftValue": "={{ !!$('Config').first().json.chatWebhookUrl }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      }
+    },
+    {
+      "id": "send-to-slack-teams",
+      "name": "Send to Slack / Teams",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4180,
+        -54
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.chatWebhookUrl }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($('Finalize').first().json.chat) }}",
+        "options": {}
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "gherkin-file",
+      "name": "Gherkin File",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.2,
+      "position": [
+        3960,
+        144
+      ],
+      "parameters": {
+        "operation": "toText",
+        "sourceProperty": "feature",
+        "binaryPropertyName": "feature",
+        "options": {
+          "fileName": "={{ $json.fileBase.replace('_TestCases', '') + '.feature' }}"
+        }
+      }
+    },
+    {
+      "id": "rows",
+      "name": "Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4180,
+        144
+      ],
+      "parameters": {
+        "jsCode": "return $('Finalize').first().json.rows.map(r => ({ json: r }));"
+      }
+    },
+    {
+      "id": "to-excel",
+      "name": "To Excel",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.2,
+      "position": [
+        4400,
+        144
+      ],
+      "parameters": {
+        "operation": "xlsx",
+        "binaryPropertyName": "data",
+        "options": {
+          "fileName": "={{ $('Finalize').first().json.fileBase + '.xlsx' }}",
+          "sheetName": "Test Cases",
+          "headerRow": true
+        }
+      }
+    },
+    {
+      "id": "download-files",
+      "name": "Download Files",
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 2.6,
+      "position": [
+        4620,
+        144
+      ],
+      "parameters": {
+        "operation": "completion",
+        "respondWith": "returnBinary",
+        "inputDataFieldName": "data, feature",
+        "completionTitle": "Test cases ready",
+        "completionMessage": "Your Excel and Gherkin files are downloading. The review was posted on the Jira story."
+      },
+      "webhookId": "5a7955a1-5883-43a0-8d84-3ee3cc46f619"
+    },
+    {
+      "id": "ai-model-gemini",
+      "name": "AI Model (Gemini)",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        1980,
+        432
+      ],
+      "parameters": {
+        "modelName": "models/gemini-3.5-flash",
+        "options": {
+          "temperature": 0.2,
+          "maxOutputTokens": 65536
+        }
+      },
+      "credentials": {
+        "googlePalmApi": {
+          "id": "",
+          "name": "Google Gemini (PaLM) Api account"
+        }
+      }
+    },
+    {
+      "id": "ai-model-claude-optional",
+      "name": "AI Model (Claude, optional)",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.6,
+      "position": [
+        2420,
+        504
+      ],
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "list",
+          "value": "claude-sonnet-5",
+          "cachedResultName": "Claude Sonnet 5"
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      }
+    },
+    {
+      "id": "note-setup",
+      "name": "Note: setup",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -468
+      ],
+      "parameters": {
+        "content": "## Story QA Review\n1. Add your **Jira Cloud** credential to every Jira node and to *Get Previous Review* / *Save Review State*.\n2. Add a **Gemini** key to *AI Model (Gemini)*.\n3. Optional: on *Fetch Figma* choose a **Header Auth** credential (name `X-Figma-Token`, value your Figma token), then set **Config → figmaEnabled** to true.\n4. Optional: Slack or Teams webhook URL in **Config** (`chatType`: slack | teams).\n5. Activate, then open the form URL.",
+        "width": 520,
+        "height": 260,
+        "color": 4
+      }
+    },
+    {
+      "id": "note-model",
+      "name": "Note: model",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2750,
+        414
+      ],
+      "parameters": {
+        "content": "## Switch the AI model\nGemini (free tier) is connected to all three AI steps. To use Claude, add an Anthropic credential to the Claude node and connect it to *Analyze Story*, *Generate Test Cases* and *Fill Gaps* instead.",
+        "width": 420,
+        "height": 170,
+        "color": 5
+      }
+    }
+  ],
+  "connections": {
+    "Story Form": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Get Story",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Story": {
+      "main": [
+        [
+          {
+            "node": "Get Comments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Comments": {
+      "main": [
+        [
+          {
+            "node": "Get Previous Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Previous Review": {
+      "main": [
+        [
+          {
+            "node": "Extract Figma Links",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Figma Links": {
+      "main": [
+        [
+          {
+            "node": "Has Figma?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Figma?": {
+      "main": [
+        [
+          {
+            "node": "Fetch Figma",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Story Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Figma": {
+      "main": [
+        [
+          {
+            "node": "Build Story Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Story Text": {
+      "main": [
+        [
+          {
+            "node": "Analyze Story",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Analyze Story": {
+      "main": [
+        [
+          {
+            "node": "Build Questions Form",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Questions Form": {
+      "main": [
+        [
+          {
+            "node": "Answer Questions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Answer Questions": {
+      "main": [
+        [
+          {
+            "node": "Merge Answers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Answers": {
+      "main": [
+        [
+          {
+            "node": "Generate Test Cases",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Test Cases": {
+      "main": [
+        [
+          {
+            "node": "Coverage Check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Coverage Check": {
+      "main": [
+        [
+          {
+            "node": "Has Gaps?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Gaps?": {
+      "main": [
+        [
+          {
+            "node": "Fill Gaps",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Finalize",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fill Gaps": {
+      "main": [
+        [
+          {
+            "node": "Finalize",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Finalize": {
+      "main": [
+        [
+          {
+            "node": "Save State?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Post Comment?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Notify Chat?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Gherkin File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save State?": {
+      "main": [
+        [
+          {
+            "node": "Save Review State",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post Comment?": {
+      "main": [
+        [
+          {
+            "node": "Comment on Jira",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify Chat?": {
+      "main": [
+        [
+          {
+            "node": "Send to Slack / Teams",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gherkin File": {
+      "main": [
+        [
+          {
+            "node": "Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rows": {
+      "main": [
+        [
+          {
+            "node": "To Excel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "To Excel": {
+      "main": [
+        [
+          {
+            "node": "Download Files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Analyze Schema": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "Analyze Story",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Model (Gemini)": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Analyze Story",
+            "type": "ai_languageModel",
+            "index": 0
+          },
+          {
+            "node": "Generate Test Cases",
+            "type": "ai_languageModel",
+            "index": 0
+          },
+          {
+            "node": "Fill Gaps",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Test Case Schema": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "Generate Test Cases",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gap Schema": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "Fill Gaps",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}
