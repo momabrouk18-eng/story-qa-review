@@ -21,7 +21,7 @@ Rules:
 - When the expected result depends on an open question, add that `Q*` to `refs` and write the expected result as "Per Qn: ..." describing what to check. Do not guess the answer.
 - Add one regression test case per item in `regressions`, with `type` "Regression".
 - Add a UI test case for each design finding that a tester can check on screen.
-- **Previous test cases:** when a test case still applies, reuse it, put its id in `previousId`, and keep its wording unless a requirement or answer changed it. Drop previous test cases that no longer apply. New test cases have an empty `previousId`.
+- **Previous test cases:** when a test case still applies, reuse it and put its id in `previousId`. Set `changeReason` to empty if it still tests the same behaviour with the same expected result (rewording, renumbering, or a requirement id that only got a new name is not a change); otherwise give one line saying what changed and why (for example "Expected result now follows answer A2"). Drop previous test cases that no longer apply. New test cases have an empty `previousId` and `changeReason`.
 - `steps` is a numbered list in one string, separated by `\n`. Keep each test case independent.
 - `gherkin` restates the same test as `given`, `when` and `then` lists of short clauses, without the Given/When/Then keywords, ready for automation.
 - `priority` is High, Medium or Low. `type` is Positive, Negative, Boundary, Edge, UI or Regression.

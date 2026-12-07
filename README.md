@@ -66,6 +66,11 @@ No Jira data to try it on? Create the story in [`samples/demo-story.md`](samples
 | `saveReviewState` | true | – | Save state on the story for the next run's diff |
 | `chatWebhookUrl` / `chatType` | empty / slack | empty / slack | Slack or Teams notifications |
 | `jql` | – | next sprint's stories | Which stories the weekly report scores |
+| `pauseSeconds` | – | 10 | Pause between stories, to stay under the AI provider's rate limit |
+
+## Rate limits
+
+The Gemini free tier allows only a few requests per minute and per day. Each review makes 2–3 AI calls; the sprint report makes one per story. AI steps retry 4 times, 5 seconds apart, and the sprint report pauses between stories. If a story's AI step still fails, the report lists it as skipped with the reason and goes on with the rest. For a large sprint, raise `pauseSeconds` or use a paid key.
 
 ## Switching the model
 
@@ -73,7 +78,7 @@ Gemini Flash (free tier) is the default. To use Claude, give the *AI Model (Clau
 
 ## Excel columns
 
-`TC ID` · `Title` · `Requirement / Question` · `Preconditions` · `Steps` · `Test Data` · `Expected Result` · `Priority` · `Type` · `Blocked By` · `Change` · `Status`
+`TC ID` · `Title` · `Requirement / Question` · `Preconditions` · `Steps` · `Test Data` · `Expected Result` · `Priority` · `Type` · `Blocked By` · `Change` · `Change Note` · `Status`
 
 ## Project layout
 
@@ -82,6 +87,7 @@ workflow/                   the two workflows to import (generated)
 prompts/                    the three prompts, as plain markdown
 scripts/lib/story.js        Jira-to-text, Figma, score, coverage, diff, Gherkin, comment and chat logic
 scripts/lib/story.test.js   unit tests: node --test scripts/lib
+test/mock-server/           mock Jira, Figma and Slack for end-to-end runs (see test/README.md)
 scripts/build-workflow.js   builds the workflows from prompts + lib
 samples/demo-story.md       a story to try it on
 ```

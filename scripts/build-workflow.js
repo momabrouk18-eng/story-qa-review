@@ -23,7 +23,7 @@ const ANALYZE_SCHEMA = obj({
 });
 const TC_SCHEMA = obj({
   testCases: arr(obj({
-    previousId: str, title: str, refs: ids, preconditions: str, steps: str, testData: str, expected: str,
+    previousId: str, changeReason: str, title: str, refs: ids, preconditions: str, steps: str, testData: str, expected: str,
     priority: { type: 'string', enum: ['High', 'Medium', 'Low'] },
     type: { type: 'string', enum: ['Positive', 'Negative', 'Boundary', 'Edge', 'UI', 'Regression'] },
     gherkin: obj({ given: ids, when: ids, then: ids }),
@@ -34,10 +34,10 @@ const TC_SCHEMA = obj({
 const N = (name, type, typeVersion, parameters, [x, y], extra = {}) => ({
   id: name.toLowerCase().replace(/\W+/g, '-').replace(/^-|-$/g, ''), name, type, typeVersion, position: [Math.round(x * 220), Math.round(y * 180)], parameters, ...extra });
 const code = (name, jsCode, pos, extra) => N(name, 'n8n-nodes-base.code', 2, { jsCode }, pos, extra);
-const retry = { retryOnFail: true, maxTries: 3, waitBetweenTries: 3000 };
-const chain = (name, sys, userText, pos) => N(name, '@n8n/n8n-nodes-langchain.chainLlm', 1.9, {
+const retry = { retryOnFail: true, maxTries: 4, waitBetweenTries: 5000 };
+const chain = (name, sys, userText, pos, extra = {}) => N(name, '@n8n/n8n-nodes-langchain.chainLlm', 1.9, {
   promptType: 'define', text: userText, hasOutputParser: true, messages: { messageValues: [{ message: sys }] },
-}, pos, retry);
+}, pos, { ...retry, ...extra });
 const parser = (name, schema, [x, y]) => N(name, '@n8n/n8n-nodes-langchain.outputParserStructured', 1.3, {
   schemaType: 'manual', inputSchema: JSON.stringify(schema, null, 2),
 }, [x, y + 1.2]);
@@ -61,7 +61,7 @@ const BASE = "$('Get Story').first().json.self.split('/rest/')[0]";
 
 // ---------- shared analysis group: Get Story … Analyze Story ----------
 // Input item must carry json.storyKey. Reads $('Config') for maxQuestions and figmaEnabled.
-function analysisGroup({ x0, withPrevious }) {
+function analysisGroup({ x0, withPrevious, tolerant }) {
   const buildStory = `${inline(lib.adfToText, lib.storyToText, lib.summarizeFigma)}
 const issue = $('Get Story').first().json;
 const comments = $('Get Comments').all().map(i => i.json).filter(c => c && c.body);
@@ -109,7 +109,7 @@ return items.length ? items : [{ json: {} }];`;
       authentication: 'genericCredentialType', genericAuthType: 'httpHeaderAuth', options: {},
     }, [x(col + 2), -0.8], { onError: 'continueRegularOutput', alwaysOutputData: true }),
     code('Build Story Text', buildStory, [x(col + 3), 0], { executeOnce: true }),
-    chain('Analyze Story', '=' + prompt('01-analyze.md').replace('{{maxQuestions}}', "{{ $('Config').first().json.maxQuestions }}"), '={{ $json.storyText }}', [x(col + 4), 0]),
+    chain('Analyze Story', '=' + prompt('01-analyze.md').replace('{{maxQuestions}}', "{{ $('Config').first().json.maxQuestions }}"), '={{ $json.storyText }}', [x(col + 4), 0], tolerant ? { onError: 'continueRegularOutput' } : {}),
     parser('Analyze Schema', ANALYZE_SCHEMA, [x(col + 4.4), 0]),
   );
   links.push([last, 'Extract Figma Links'], ['Extract Figma Links', 'Has Figma?'], ['Has Figma?', 'Fetch Figma', 0], ['Has Figma?', 'Build Story Text', 1],
@@ -141,7 +141,7 @@ for (const q of a.questions || []) {
 }
 const note = String(form['Anything else the test cases should know?'] || '').trim();
 if (note) answered.push({ id: 'A0', question: 'Tester note', answer: note });
-const previousTestCases = story.previous ? story.previous.testCases.map(t => ({ id: t.id, title: t.title, refs: t.refs })) : [];
+const previousTestCases = story.previous ? story.previous.testCases.map(t => ({ id: t.id, title: t.title, refs: t.refs, expected: t.expected || '' })) : [];
 return [{ json: { requirements: [...a.requirements, ...a.clarifications], answered, open,
   designFindings: a.designFindings || [], regressions: a.regressions || [], previousTestCases } }];`;
 
@@ -167,17 +167,17 @@ const row = (r, change, status) => ({
   'TC ID': story.key + '-' + r.id, 'Title': r.title, 'Requirement / Question': (r.refs || []).join(', '),
   'Preconditions': r.preconditions || '', 'Steps': r.steps || '', 'Test Data': r.testData || '', 'Expected Result': r.expected || '',
   'Priority': r.priority || '', 'Type': r.type || '', 'Blocked By': (r.refs || []).filter(x => openIds.has(x)).join(', ') || '-',
-  'Change': change, 'Status': status });
+  'Change': change, 'Change Note': r.changeReason || '', 'Status': status });
 const rows = diff.rows.map(r => row(r, r.change, 'Not Run')).concat(diff.removed.map(r => row(r, 'Removed', 'Retire')));
 const comment = buildReviewComment({ score, testCount: tcs.length, coverage: cov, diff, open: ctx.open, answered: ctx.answered,
   designFindings: a.designFindings, uncovered: cov.uncovered });
 const state = { version: 1, runAt: new Date().toISOString(), score: score.total,
-  testCases: diff.rows.map(r => ({ id: r.id, title: r.title, refs: r.refs, hash: r.hash })),
+  testCases: diff.rows.map(r => ({ id: r.id, title: r.title, refs: r.refs, expected: String(r.expected || '').slice(0, 200), hash: r.hash })),
   openQuestions: ctx.open.map(q => ({ id: q.id, question: q.question })) };
 const lines = [\`Story quality: \${score.total}/100 (\${score.grade})\`, \`\${tcs.length} test cases, coverage \${cov.percent}%\`,
   \`\${ctx.open.length} open questions posted to Jira\`, \`\${(a.designFindings || []).length} design findings\`];
 if (diff.isRerun) lines.push(\`Since last review: \${diff.summary.new} new, \${diff.summary.updated} updated, \${diff.summary.removed} removed, \${diff.summary.resolvedQuestions} questions resolved\`);
-return [{ json: { rows, feature: buildFeature(story.key, story.summary, diff.rows), comment: JSON.stringify({ body: comment }), state,
+return [{ json: { rows, feature: buildFeature(story.key, story.summary, diff.rows), comment: JSON.stringify(comment), state,
   chat: chatPayload(cfg.chatType, 'QA review: ' + story.key + ' – ' + story.summary, lines, story.link),
   key: story.key, fileBase: story.key + '_TestCases' } }];`;
 
@@ -263,26 +263,31 @@ return [{ json: { rows, feature: buildFeature(story.key, story.summary, diff.row
 // ---------- Workflow 2: scheduled sprint readiness ----------
 function sprintWorkflow() {
   const SCORE = `${inline(lib.scoreTotal, lib.buildReviewComment)}
-const a = $('Analyze Story').first().json.output;
+const res = $('Analyze Story').first().json;
 const story = $('Build Story Text').first().json;
+const a = res.output;
+if (!a) return [{ json: { key: story.key, summary: story.summary, link: story.link, failed: String((res.error && (res.error.message || res.error)) || 'AI step failed').slice(0, 160) } }];
 const score = scoreTotal(a.score);
 const comment = buildReviewComment({ score, open: a.questions || [], designFindings: a.designFindings || [] });
 return [{ json: { key: story.key, summary: story.summary, link: story.link, score: score.total, grade: score.grade,
   openQuestions: (a.questions || []).length, designFindings: (a.designFindings || []).length,
-  weakest: score.breakdown.slice().sort((x, y) => x.score / x.max - y.score / y.max)[0], comment: JSON.stringify({ body: comment }) } }];`;
+  weakest: score.breakdown.slice().sort((x, y) => x.score / x.max - y.score / y.max)[0], comment: JSON.stringify(comment) } }];`;
 
   const REPORT = `${inline(lib.chatPayload)}
 const cfg = $('Config').first().json;
-const rows = $input.all().map(i => i.json).filter(r => r.key).sort((a, b) => a.score - b.score);
-if (!rows.length) return [{ json: { empty: true } }];
-const avg = Math.round(rows.reduce((s, r) => s + r.score, 0) / rows.length);
+const all = $input.all().map(i => i.json).filter(r => r.key);
+const rows = all.filter(r => !r.failed).sort((a, b) => a.score - b.score);
+const failed = all.filter(r => r.failed);
+if (!all.length) return [{ json: { empty: true } }];
+const avg = rows.length ? Math.round(rows.reduce((s, r) => s + r.score, 0) / rows.length) : 0;
 const ready = rows.filter(r => r.grade === 'Ready').length;
-const lines = [\`\${rows.length} \${rows.length === 1 ? 'story' : 'stories'} · average \${avg}/100 · \${ready} ready, \${rows.length - ready} need work\`,
+const lines = [\`\${rows.length} \${rows.length === 1 ? 'story' : 'stories'} · average \${avg}/100 · \${ready} ready, \${rows.length - ready} need work\` + (failed.length ? \` · \${failed.length} skipped\` : ''),
   ...rows.map(r => \`\${r.key} — \${r.score}/100 (\${r.grade}) · \${r.openQuestions} open questions\` + (r.designFindings ? \` · \${r.designFindings} design findings\` : '') +
-    (r.weakest && r.grade !== 'Ready' ? \` · weakest: \${r.weakest.criterion}\` : '') + \` · \${r.link}\`)];
+    (r.weakest && r.grade !== 'Ready' ? \` · weakest: \${r.weakest.criterion}\` : '') + \` · \${r.link}\`),
+  ...failed.map(r => \`\${r.key} — skipped, AI error: \${r.failed} · \${r.link}\`)];
 return [{ json: { rows, avg, chat: chatPayload(cfg.chatType, 'Sprint readiness report', lines, null), text: lines.join('\\n') } }];`;
 
-  const g = analysisGroup({ x0: 5, withPrevious: false });
+  const g = analysisGroup({ x0: 5, withPrevious: false, tolerant: true });
   const X = g.nextX;
   const nodes = [
     N('Every Sunday 9:00', 'n8n-nodes-base.scheduleTrigger', 1.2, { rule: { interval: [{ field: 'weeks', triggerAtDay: [0], triggerAtHour: 9 }] } }, [0, -0.6]),
@@ -290,6 +295,7 @@ return [{ json: { rows, avg, chat: chatPayload(cfg.chatType, 'Sprint readiness r
     set('Config', [
       ['jql', 'sprint in futureSprints() AND issuetype = Story ORDER BY rank', 'string'],
       ['maxStories', 25, 'number'],
+      ['pauseSeconds', 10, 'number'],
       ['maxQuestions', 8, 'number'],
       ['figmaEnabled', false, 'boolean'],
       ['postJiraComment', false, 'boolean'],
@@ -302,10 +308,11 @@ return [{ json: { rows, avg, chat: chatPayload(cfg.chatType, 'Sprint readiness r
     set('Story Key', [['storyKey', '={{ $json.key }}', 'string']], [4, 0]),
     ...g.nodes,
     code('Score Story', SCORE, [X, 0]),
-    ifTrue('Post Comment?', "={{ $('Config').first().json.postJiraComment }}", [X + 1, 0]),
+    ifTrue('Post Comment?', "={{ $('Config').first().json.postJiraComment && !$json.failed }}", [X + 1, 0]),
     N('Comment on Jira', 'n8n-nodes-base.jira', 1, { jiraVersion: 'cloud', resource: 'issueComment', operation: 'add', issueKey: "={{ $('Score Story').first().json.key }}",
       jsonParameters: true, commentJson: "={{ $('Score Story').first().json.comment }}", options: {} }, [X + 2, -0.8], { credentials: JIRA, onError: 'continueRegularOutput' }),
-    code('Next Story', "return [{ json: $('Score Story').first().json }];", [X + 3, 0]),
+    N('Pause (rate limit)', 'n8n-nodes-base.wait', 1.1, { resume: 'timeInterval', amount: "={{ $('Config').first().json.pauseSeconds }}", unit: 'seconds' }, [X + 3, 0]),
+    code('Next Story', "return [{ json: $('Score Story').first().json }];", [X + 4, 0]),
     code('Readiness Report', REPORT, [4, -2]),
     ifTrue('Notify Chat?', "={{ !!$('Config').first().json.chatWebhookUrl && !$json.empty }}", [5, -2]),
     N('Send to Slack / Teams', 'n8n-nodes-base.httpRequest', 4.2, { method: 'POST', url: "={{ $('Config').first().json.chatWebhookUrl }}",
@@ -317,8 +324,8 @@ return [{ json: { rows, avg, chat: chatPayload(cfg.chatType, 'Sprint readiness r
   const links = [
     ['Every Sunday 9:00', 'Config'], ['Run now', 'Config'], ['Config', 'Find Stories'], ['Find Stories', 'Each Story'],
     ['Each Story', 'Readiness Report', 0], ['Each Story', 'Story Key', 1], ['Story Key', 'Get Story'], ...g.links,
-    ['Analyze Story', 'Score Story'], ['Score Story', 'Post Comment?'], ['Post Comment?', 'Comment on Jira', 0], ['Post Comment?', 'Next Story', 1],
-    ['Comment on Jira', 'Next Story'], ['Next Story', 'Each Story'],
+    ['Analyze Story', 'Score Story'], ['Score Story', 'Post Comment?'], ['Post Comment?', 'Comment on Jira', 0], ['Post Comment?', 'Pause (rate limit)', 1],
+    ['Comment on Jira', 'Pause (rate limit)'], ['Pause (rate limit)', 'Next Story'], ['Next Story', 'Each Story'],
     ['Readiness Report', 'Notify Chat?'], ['Notify Chat?', 'Send to Slack / Teams', 0],
   ];
   const ai = [...g.ai, ['AI Model (Gemini)', 'ai_languageModel', 'Analyze Story']];

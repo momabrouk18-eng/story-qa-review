@@ -117,7 +117,7 @@ function tcHash(tc) {
 /**
  * Assigns stable TC ids and a change status against the previous run.
  * prev: { testCases: [{ id, title, hash }], openQuestions: [{ id, question }] } or null.
- * current test cases may carry previousId (set by the model when it kept a case).
+ * current test cases may carry previousId (set by the model when it kept a case) and changeReason.
  */
 function diffRuns(prev, testCases, openQuestions) {
   const prevTcs = (prev && prev.testCases) || [];
@@ -129,8 +129,10 @@ function diffRuns(prev, testCases, openQuestions) {
     let id;
     if (p) { id = p.id; used.add(p.id); } else { next += 1; id = 'TC-' + String(next).padStart(3, '0'); }
     const hash = tcHash(tc);
-    const change = !prev ? 'New' : !p ? 'New' : p.hash === hash ? 'Unchanged' : 'Updated';
-    return { ...tc, id, hash, change };
+    // Rewording is not a change: the model states what changed in changeReason (empty = same behaviour and expected result).
+    const reason = String(tc.changeReason || '').trim();
+    const change = !p ? 'New' : reason ? 'Updated' : 'Unchanged';
+    return { ...tc, id, hash, change, changeReason: p ? reason : '' };
   });
   const removed = prevTcs.filter(t => !used.has(t.id));
   const openNow = new Set((openQuestions || []).map(q => q.id));

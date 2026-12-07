@@ -39,8 +39,8 @@ test('diffRuns keeps ids, flags changes, removed and resolved', () => {
   assert.deepStrictEqual(second.rows.map(r => [r.id, r.change]), [['TC-001', 'Unchanged'], ['TC-003', 'New']]);
   assert.deepStrictEqual(second.removed.map(r => r.id), ['TC-002']);
   assert.deepStrictEqual(second.resolved.map(q => q.id), ['Q2']);
-  const third = diffRuns(prev, [{ title: 'A changed', refs: ['R1'], previousId: 'TC-001' }], []);
-  assert.strictEqual(third.rows[0].change, 'Updated');
+  const third = diffRuns(prev, [{ title: 'A reworded', refs: ['R1'], previousId: 'TC-001' }, { title: 'B', refs: ['A2'], previousId: 'TC-002', changeReason: 'Limit is now 5' }], []);
+  assert.deepStrictEqual(third.rows.map(r => [r.id, r.change, r.changeReason]), [['TC-001', 'Unchanged', ''], ['TC-002', 'Updated', 'Limit is now 5']]);
 });
 
 test('buildFeature writes tagged scenarios', () => {
